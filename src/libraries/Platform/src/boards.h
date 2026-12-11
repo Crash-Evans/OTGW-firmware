@@ -67,6 +67,17 @@
 #define PIN_I2C_SCL       17
 #define PIN_I2C_SDA       18
 
+// OpenTherm Direct pins. Default = OTGW32 map. OTD_PINS_DIYLESS_S3MINI selects the map
+// for a LOLIN S3 Mini with stacked DIYLESS shields: Master shield on the D2 (in) /
+// D1 (out) holes, Slave shield on the D6 (in) / D7 (out) holes.
+// This branch (DIYLESS test rig) turns it on here; remove the next line for the OTGW32 map.
+#define OTD_PINS_DIYLESS_S3MINI
+#if defined(OTD_PINS_DIYLESS_S3MINI)
+#define PIN_OT_MASTER_IN  35   // D2 hole: DIYLESS Master shield "in" (from boiler)
+#define PIN_OT_MASTER_OUT 36   // D1 hole: DIYLESS Master shield "out" (to boiler)
+#define PIN_OT_SLAVE_IN   13   // D6 hole: DIYLESS Slave shield "in" (from thermostat)
+#define PIN_OT_SLAVE_OUT  11   // D7 hole: DIYLESS Slave shield "out" (to thermostat)
+#else
 // OpenTherm Direct — master (boiler side)
 #define PIN_OT_MASTER_IN  21   // OT master input (from boiler)
 #define PIN_OT_MASTER_OUT 1    // OT master output (to boiler)
@@ -74,6 +85,7 @@
 // OpenTherm Direct — slave (thermostat side)
 #define PIN_OT_SLAVE_IN   6    // OT slave input (from thermostat)
 #define PIN_OT_SLAVE_OUT  7    // OT slave output (to thermostat)
+#endif
 
 // Step-up converter (18V OT bus power)
 #define PIN_STEPUP_ENABLE 10   // HIGH = enable 18V step-up
@@ -249,7 +261,11 @@ typedef uint16_t SAT_RING_IDX_T;
   // base (otgw32) but is unused on the combo: hardwareTypeName() resolves the
   // slug at runtime from state.hw.eMode (ADR-127).
   #undef  BOARD_NAME
+  #if defined(OTD_PINS_DIYLESS_S3MINI)
+  #define BOARD_NAME        "Nodoshop OTGW Combo (ESP32-S3, DIYLESS pins)"
+  #else
   #define BOARD_NAME        "Nodoshop OTGW Combo (ESP32-S3)"
+  #endif
 
   // ---- Classic-on-S3 pins (field-verified, same as ESP32_CLASSIC above) ----
   //   hole  D1-mini GPIO  S3 GPIO  signal

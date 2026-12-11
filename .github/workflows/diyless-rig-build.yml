@@ -1,0 +1,67 @@
+name: DIYLESS rig build (esp32-combo, full flash zip)
+
+# Builds the esp32-combo image with the DIYLESS S3 Mini OT-Direct pin map
+# (boards.h, OTD_PINS_DIYLESS_S3MINI) and uploads the full flash zip
+# (merged-full factory image + OTA bins + littlefs) as an artefact.
+on:
+  push:
+    branches:
+      - claude/project-thread-30ul0z
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 0
+
+      - name: Init build submodules
+        run: git submodule update --init --recursive src/libraries/OpenTherm src/libraries/SimpleTelnet
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+            .pio/libdeps
+          key: pio-diyless-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            pio-diyless-
+            pio-esp32-combo-
+
+      - name: Install PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install platformio
+          python -m pip install -r requirements-build.txt
+
+      - name: Check the DIYLESS pin map is on
+        run: grep -q '^#define OTD_PINS_DIYLESS_S3MINI' src/libraries/Platform/src/boards.h
+
+      - name: Build firmware + filesystem + flash zip
+        run: python build.py --target esp32-combo
+
+      - name: Fail on a missing image
+        run: |
+          ls -la build/ || true
+          find build -name '*esp32-combo*merged-full.bin' | grep -q .
+          find build -name '*esp32-combo*.zip' | grep -q .
+
+      - name: Upload flash zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: otgw-esp32-combo-diyless-${{ github.sha }}
+          path: |
+            build/*esp32-combo*.zip
+            build/*esp32-combo*merged-full.bin
+            build/*esp32-combo*.ino.bin
+            build/*esp32-combo*.littlefs.bin
+          if-no-files-found: error
