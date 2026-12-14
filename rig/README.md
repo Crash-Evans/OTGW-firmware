@@ -35,7 +35,7 @@ git add src/libraries/Platform/src/boards.h && git am --continue
 git format-patch -1 --zero-commit --no-signature --stdout > ../rig/diyless-pins.patch
 ```
 
-Commit the new patch to `dev` on this fork and run the workflow again.
+Commit the new patch to `dev` on this fork and run the workflow again (Actions > Rig nightly beta build > Run workflow; leave the tag blank for the newest beta).
 
 ## Installing a release
 
