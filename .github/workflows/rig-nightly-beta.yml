@@ -127,6 +127,12 @@ jobs:
           if git grep -nE '#define +PIN_OT_MASTER_(IN|OUT)\b' -- src ':!src/libraries/Platform/src/boards.h'; then
             echo "PIN_OT_MASTER_* also defined outside boards.h"; fail=1
           fi
+          # GPIO13/11 (slave shield) double as the W5500 SPI MISO/MOSI. Ethernet init must stay
+          # limited to a confirmed OTGW32, which a PSRAM board like the S3 Mini never is.
+          git grep -q 'if (isConfirmedOtgw32()) initEthernet();' -- src/OTGW-firmware/OTGW-firmware.ino \
+                                                                  || { echo "initEthernet() no longer gated by isConfirmedOtgw32()"; fail=1; }
+          git grep -q '!platformHasPsram()' -- src/OTGW-firmware/OTGW-firmware.h \
+                                                                  || { echo "isOtgw32HardwarePossible() no longer excludes PSRAM boards"; fail=1; }
           [ "$fail" = 0 ] && echo "Pin map OK" || exit 1
 
       - name: Init build submodules
