@@ -1,6 +1,6 @@
 Upstream [`$TAG`](https://github.com/rvdbreemen/OTGW-firmware/releases/tag/$TAG) (commit `$UPSTREAM_SHORT`) with `rig/diyless-pins.patch` applied: OT-Direct master on GPIO35 (in) / GPIO36 (out), slave on GPIO13 / GPIO11, for the LOLIN S3 Mini with DIYLESS shields. The web UI shows the board as "Nodoshop OTGW Combo (ESP32-S3, DIYLESS pins)".
 
-The firmware's git hash is `$PATCHED_SHORT`: the patched commit, built in CI and not pushed. This release's tag marks the fork commit that holds the workflow and the patch, not the firmware source.
+The firmware's git hash is `$PATCHED_SHORT`: the patched commit, built in CI and not pushed. This release's tag marks this fork's default branch at build time, not the firmware source.
 
 **OTA from the OTGW2 web UI**
 

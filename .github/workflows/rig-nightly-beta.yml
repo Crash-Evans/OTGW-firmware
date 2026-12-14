@@ -11,6 +11,8 @@ name: Rig nightly beta build (DIYLESS pins)
 on:
   schedule:
     - cron: "17 3 * * *"   # 03:17 UTC every night
+  push:   # TEMPORARY: one test run from the PR branch, removed before merge
+    branches: [claude/project-thread-bjawur]
   workflow_dispatch:
     inputs:
       tag:
@@ -83,7 +85,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout this fork (patch + workflow)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: rig-src
           sparse-checkout: |
@@ -132,12 +134,12 @@ jobs:
       - name: Init build submodules
         run: git -C fw submodule update --init --recursive src/libraries/OpenTherm src/libraries/SimpleTelnet
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
       - name: Cache PlatformIO
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.platformio/.cache
@@ -192,8 +194,11 @@ jobs:
           python -c 'import os,string,sys; print(string.Template(sys.stdin.read()).safe_substitute(os.environ), end="")' \
             < rig-src/rig/release-notes.md > notes.md
           cat notes.md
+          # Tag the default branch: GITHUB_TOKEN may not create a tag on a commit that
+          # adds workflow files outside it (HTTP 403 "Resource not accessible by integration").
+          default_branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
           gh release create "$RELEASE" dist/* -R "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+            --target "$default_branch" \
             --title "$RELEASE (DIYLESS rig)" \
             --notes-file notes.md \
             --latest
@@ -248,6 +253,10 @@ jobs:
             fi
           } > issue.md
 
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .has_issues)" != true ]; then
+            echo "::error::Issues are turned off on $GITHUB_REPOSITORY, so no rig-build issue was opened. Failed at: $stage"
+            exit 1
+          fi
           gh label create "$ISSUE_LABEL" -R "$GITHUB_REPOSITORY" --color D93F0B \
             --description "Nightly DIYLESS rig build failed" 2>/dev/null || true
           num=$(gh issue list -R "$GITHUB_REPOSITORY" --label "$ISSUE_LABEL" --state open \
