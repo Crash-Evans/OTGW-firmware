@@ -1,0 +1,260 @@
+name: Rig nightly beta build (DIYLESS pins)
+
+# Nightly: take the newest upstream rvdbreemen/OTGW-firmware v2.x beta tag, apply
+# rig/diyless-pins.patch (OT-Direct pin map for the LOLIN S3 Mini + DIYLESS
+# shields), build esp32-combo and publish a release "<tag>-diyless" on this fork.
+# A tag that already has a release is skipped, so reruns never duplicate.
+# A patch conflict or a failed build opens (or comments on) an issue labelled
+# "rig-build" instead; the next good release closes it.
+# See rig/README.md.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"   # 03:17 UTC every night
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag to build, e.g. v2.0.0-beta.629 (blank = newest beta)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write   # create the release and its tag
+  issues: write     # report a conflict or failed build
+
+concurrency:
+  group: rig-nightly-beta
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash     # explicit shell = bash -eo pipefail
+
+env:
+  UPSTREAM: https://github.com/rvdbreemen/OTGW-firmware.git
+  ISSUE_LABEL: rig-build
+
+jobs:
+  check:
+    name: Find newest upstream beta
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      release: ${{ steps.pick.outputs.release }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "${INPUT_TAG:-}" ]; then
+            tag="$INPUT_TAG"
+            git ls-remote --exit-code --tags "$UPSTREAM" "refs/tags/$tag" >/dev/null \
+              || { echo "::error::Upstream tag $tag not found"; exit 1; }
+          else
+            tag=$(git ls-remote --tags --refs "$UPSTREAM" \
+                  | awk '{sub("refs/tags/","",$2); print $2}' \
+                  | grep -E '^v2\.[0-9]+\.[0-9]+-beta\.[0-9]+$' | sort -V | tail -1 || true)
+          fi
+          [ -n "$tag" ] || { echo "::error::No upstream v2 beta tag found"; exit 1; }
+          release="${tag}-diyless"
+          if gh release view "$release" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            build=false
+            echo "Release $release already exists, nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          else
+            build=true
+            echo "Building $release from upstream $tag." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          {
+            echo "tag=$tag"
+            echo "release=$release"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Patch, build and release
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      RELEASE: ${{ needs.check.outputs.release }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout this fork (patch + workflow)
+        uses: actions/checkout@v4
+        with:
+          path: rig-src
+          sparse-checkout: |
+            rig
+            .github/workflows/rig-nightly-beta.yml
+
+      - name: Clone upstream at the tag
+        id: clone
+        run: |
+          git clone --filter=blob:none --no-checkout "$UPSTREAM" fw
+          git -C fw -c advice.detachedHead=false checkout "refs/tags/$TAG"
+          echo "upstream_sha=$(git -C fw rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          mkdir -p logs
+
+      - name: Apply the DIYLESS pin patch
+        id: patch
+        run: |
+          cd fw
+          if ! git -c user.name="rig-bot" -c user.email="rig-bot@users.noreply.github.com" \
+                 am --3way "$GITHUB_WORKSPACE/rig-src/rig/diyless-pins.patch" > ../logs/patch.log 2>&1; then
+            { echo; echo "--- conflicting files ---"; git diff --name-only --diff-filter=U;
+              echo; echo "--- conflict hunks ---"; git diff | head -150; } >> ../logs/patch.log 2>&1 || true
+            cat ../logs/patch.log
+            exit 1
+          fi
+          cat ../logs/patch.log
+          echo "patched_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check the pin map is really in effect
+        id: verify
+        run: |
+          cd fw
+          b=src/libraries/Platform/src/boards.h
+          fail=0
+          grep -Eq '^#define OTD_PINS_DIYLESS_S3MINI' "$b"           || { echo "OTD_PINS_DIYLESS_S3MINI not defined"; fail=1; }
+          grep -Eq '^#define PIN_OT_MASTER_IN +35\b' "$b"           || { echo "master in != 35"; fail=1; }
+          grep -Eq '^#define PIN_OT_MASTER_OUT +36\b' "$b"          || { echo "master out != 36"; fail=1; }
+          # The OT-Direct master must still be built from these macros, and nothing else may define them.
+          git grep -q 'otMaster(PIN_OT_MASTER_IN, PIN_OT_MASTER_OUT)' -- src/OTGW-firmware \
+                                                                  || { echo "OTDirect no longer builds otMaster from PIN_OT_MASTER_IN/OUT"; fail=1; }
+          if git grep -nE '#define +PIN_OT_MASTER_(IN|OUT)\b' -- src ':!src/libraries/Platform/src/boards.h'; then
+            echo "PIN_OT_MASTER_* also defined outside boards.h"; fail=1
+          fi
+          [ "$fail" = 0 ] && echo "Pin map OK" || exit 1
+
+      - name: Init build submodules
+        run: git -C fw submodule update --init --recursive src/libraries/OpenTherm src/libraries/SimpleTelnet
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+            fw/.pio/libdeps
+          key: pio-diyless-${{ hashFiles('fw/platformio.ini') }}
+          restore-keys: |
+            pio-diyless-
+
+      - name: Install PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install platformio
+          python -m pip install -r fw/requirements-build.txt
+
+      - name: Build firmware + filesystem + flash zip
+        id: build
+        run: |
+          cd fw
+          python build.py --target esp32-combo 2>&1 | tee ../logs/build.log
+          # build.py can exit 0 after a failed pio run: check the outputs ourselves.
+          ver="${TAG#v}"
+          shopt -s nullglob
+          zip=(build/OTGW-firmware-esp32-combo-*-flash.zip)
+          app=(build/OTGW-firmware-esp32-combo-*.ino.bin)
+          fs=(build/OTGW-firmware-esp32-combo-*.littlefs.bin)
+          full=(build/OTGW-firmware-esp32-combo-*-merged-full.bin)
+          ls -la build/ | tee -a ../logs/build.log
+          for v in zip app fs full; do
+            eval "n=\${#$v[@]}"
+            [ "$n" = 1 ] || { echo "Expected one $v file, found $n" | tee -a ../logs/build.log; exit 1; }
+          done
+          case "${zip[0]}" in
+            *-"$ver"+*) ;;
+            *) echo "::warning::Image version does not match tag $TAG: ${zip[0]}" ;;
+          esac
+          grep -q "DIYLESS pins" "${app[0]}" || { echo "Board name 'DIYLESS pins' missing from ${app[0]}" | tee -a ../logs/build.log; exit 1; }
+          mkdir -p ../dist
+          cp "${zip[0]}" "${app[0]}" "${fs[0]}" "${full[0]}" ../dist/
+          (cd ../dist && sha256sum * > SHA256SUMS.txt)
+          ls -la ../dist
+
+      - name: Publish release
+        id: release
+        env:
+          UPSTREAM_SHA: ${{ steps.clone.outputs.upstream_sha }}
+          PATCHED_SHA: ${{ steps.patch.outputs.patched_sha }}
+        run: |
+          export ZIPNAME=$(cd dist && ls *-flash.zip)
+          export UPSTREAM_SHORT=${UPSTREAM_SHA:0:9} PATCHED_SHORT=${PATCHED_SHA:0:9}
+          export RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          python -c 'import os,string,sys; print(string.Template(sys.stdin.read()).safe_substitute(os.environ), end="")' \
+            < rig-src/rig/release-notes.md > notes.md
+          cat notes.md
+          gh release create "$RELEASE" dist/* -R "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$RELEASE (DIYLESS rig)" \
+            --notes-file notes.md \
+            --latest
+          echo "Published [$RELEASE]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Close the open rig-build issue
+        if: success()
+        run: |
+          for n in $(gh issue list -R "$GITHUB_REPOSITORY" --label "$ISSUE_LABEL" --state open --json number --jq '.[].number'); do
+            gh issue close "$n" -R "$GITHUB_REPOSITORY" \
+              --comment "Fixed: $RELEASE built and released ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE)."
+          done
+
+      - name: Report failure as an issue
+        if: failure()
+        env:
+          PATCH_OUTCOME: ${{ steps.patch.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          RELEASE_OUTCOME: ${{ steps.release.outcome }}
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if   [ "$PATCH_OUTCOME" = failure ];   then stage="patch conflict";  log=logs/patch.log
+          elif [ "$VERIFY_OUTCOME" = failure ];  then stage="pin map check";   log=""
+          elif [ "$BUILD_OUTCOME" = failure ];   then stage="build";           log=logs/build.log
+          elif [ "$RELEASE_OUTCOME" = failure ]; then stage="release upload";  log=""
+            # Leave no half-made release behind, so the next night retries this tag.
+            gh release delete "$RELEASE" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          else stage="setup"; log=""; fi
+
+          {
+            echo "Nightly rig build of upstream \`$TAG\` failed at **$stage**."
+            echo
+            echo "Run: $run_url"
+            echo
+            case "$stage" in
+              "patch conflict"|"pin map check")
+                echo "Upstream changed the pin section of \`src/libraries/Platform/src/boards.h\`. Refresh \`rig/diyless-pins.patch\` against \`$TAG\` (see rig/README.md), then run the workflow again." ;;
+              build)
+                echo "The patch applied but the build failed. Check whether the stock upstream \`$TAG\` builds too; if it does, the patch needs a look." ;;
+              *)
+                echo "Rerun the workflow; if it fails again, check the run log." ;;
+            esac
+            if [ -n "$log" ] && [ -s "$log" ]; then
+              echo
+              echo "<details><summary>Last lines of ${log#logs/}</summary>"
+              echo
+              echo '```'
+              tail -n 80 "$log"
+              echo '```'
+              echo "</details>"
+            fi
+          } > issue.md
+
+          gh label create "$ISSUE_LABEL" -R "$GITHUB_REPOSITORY" --color D93F0B \
+            --description "Nightly DIYLESS rig build failed" 2>/dev/null || true
+          num=$(gh issue list -R "$GITHUB_REPOSITORY" --label "$ISSUE_LABEL" --state open \
+                --json number --jq '.[0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" -R "$GITHUB_REPOSITORY" --body-file issue.md
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --label "$ISSUE_LABEL" \
+              --title "Rig nightly build failed: $TAG ($stage)" --body-file issue.md
+          fi
