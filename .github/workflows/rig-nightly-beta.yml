@@ -11,6 +11,8 @@ name: Rig nightly beta build (DIYLESS pins)
 on:
   schedule:
     - cron: "17 3 * * *"   # 03:17 UTC every night
+  push:   # TEMPORARY: one test run from the PR branch, removed before merge
+    branches: [claude/project-thread-bjawur]
   workflow_dispatch:
     inputs:
       tag:
